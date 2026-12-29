@@ -140,12 +140,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Update
         }
-        "shot-private" => {
+        "shot-private" | "picture-preview" => {
             let path = r"C:\Windows\Web\Wallpaper\Windows\img0.jpg";
             let pixels = os::image::load(path, 720).ok()?;
             let preview = Bitmap::new(pixels.w, pixels.h, pixels.bgra.clone());
             let id = 1 << 63;
             let payload = crate::jobs::ShotPayload { pixels: Arc::new(pixels), png: None, name: "Screenshot.png".into(), original: None, id };
+            if name == "picture-preview" {
+                st.picture_preview = Some(PicturePreview { data: payload.into(), bitmap: preview });
+                return Some(vec![What::Picture]);
+            }
             st.shot_image = Some(ShotImage { payload, preview });
             st.shot = Some(Shot { id, until: Instant::now() + Duration::from_secs(60), away: false });
             What::Shot
@@ -169,7 +173,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(Page::General)
         }
         "about" => {
-            st.update = new_version(true);
+            st.update = new_version(false);
             What::Settings(Page::About)
         }
         "newer" => {

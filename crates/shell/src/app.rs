@@ -302,6 +302,7 @@ pub struct App {
     bubble: (isize, smooth_core::bubble::Bubble),
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
+    pub picture_request: Option<u64>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     /// One of our own events that was just written down, to scroll to.
@@ -442,6 +443,7 @@ impl App {
             theirs: Default::default(),
             bubble: Default::default(),
             taking: None,
+            picture_request: None,
             reveal: false,
             written: None,
             apps_at: None,
@@ -1389,6 +1391,7 @@ impl App {
                     }
                 }
             }
+            Msg::PictureReady(request, result) => self.picture_ready(request, result),
             Msg::ShotSaved(Ok((id, path))) => self.shot_saved(id, path),
             Msg::ShotSaved(Err(e)) | Msg::PictureEditFailed(e) => self.say(tr("That did not work"), &e),
             Msg::Dragged => self.drag_on(),
@@ -2076,6 +2079,10 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.picture_request = None;
+        if what != What::Picture {
+            self.st.picture_preview = None;
+        }
         if what == What::Settings(Page::Alerts) {
             self.windows_banner_sources();
             self.sync_windows_banners();
@@ -2149,6 +2156,8 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.picture_request = None;
+        self.st.picture_preview = None;
         if self.panel() != Some(&what) {
             self.st.preview_page = 0;
         }
@@ -2244,6 +2253,8 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.picture_request = None;
+        self.st.picture_preview = None;
         self.end_peek();
         self.clear_tray_menu();
         self.close_menu();
@@ -2683,7 +2694,11 @@ impl App {
         u.stage = Stage::Rest;
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
+            Answer::Nothing => {
+                u.release = None;
+                u.looked = None;
+                u.stage = Stage::Failed(tr("No available release. Private releases require access to the repository").into());
+            }
             Answer::Silence => {
                 if asked {
                     u.stage = Stage::Failed(tr("GitHub does not answer").into());

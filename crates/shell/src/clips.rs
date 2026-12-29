@@ -1,6 +1,7 @@
 //! Screenshot previews, and controls used by the legacy preview renderer.
 use crate::app::{App, Tick};
 use crate::icons::BIG;
+use crate::jobs::{self, EditPicture, PictureTarget};
 use crate::overlay::Slot;
 use crate::state::*;
 use crate::take::{self, Load};
@@ -250,9 +251,11 @@ impl App {
         }
         if let Some(img) = self.st.shot_image.as_ref().filter(|img| img.payload.id == id) {
             let shot = img.payload.clone();
-            self.expect();
-            self.close(false);
-            crate::jobs::edit_picture(&self.link, crate::jobs::EditPicture::Shot(shot));
+            if self.soft && self.panel() == Some(&What::Shot) {
+                // A click should finish opening the preview even after the pointer leaves the capsule.
+                self.open(What::Shot, None, None);
+            }
+            self.picture_request = Some(jobs::resolve_picture(&self.link, EditPicture::Shot(shot)));
         }
     }
 
@@ -262,9 +265,37 @@ impl App {
         }
         let item = self.st.native_clips.items().iter().find(|c| c.item.id == id && c.item.image).and_then(|c| c.item.handle.clone());
         if let Some(item) = item {
-            self.expect();
-            self.close(false);
-            crate::jobs::edit_picture(&self.link, crate::jobs::EditPicture::History(item));
+            self.picture_request = Some(jobs::resolve_picture(&self.link, EditPicture::History(item)));
+        }
+    }
+
+    pub fn picture_ready(&mut self, request: u64, result: Result<PictureTarget, String>) {
+        if self.picture_request != Some(request) {
+            return;
+        }
+        self.picture_request = None;
+        match result {
+            Ok(PictureTarget::Original { path, shot_id }) => {
+                if let Some(id) = shot_id {
+                    self.shot_saved(id, path.clone());
+                }
+                self.expect();
+                self.close(false);
+                jobs::open_in_snipping(&self.link, path);
+            }
+            Ok(PictureTarget::Memory { picture, preview }) => {
+                self.st.picture_preview = Some(PicturePreview { data: picture, bitmap: Bitmap::new(preview.w, preview.h, preview.bgra) });
+                self.open(What::Picture, None, None);
+            }
+            Err(e) => self.say(tr("That did not work"), &e),
+        }
+    }
+
+    pub fn save_picture_for_snipping(&mut self) {
+        if !self.run.hands_off {
+            if let Some(picture) = &self.st.picture_preview {
+                jobs::save_for_snipping(&self.link, picture.data.clone());
+            }
         }
     }
 

@@ -218,6 +218,7 @@ impl App {
             }
 
             Act::Tab(t) => {
+                self.picture_request = None;
                 self.set_field(None);
                 self.st.tab = t;
                 self.refresh_native_clips();
@@ -233,6 +234,7 @@ impl App {
             Act::SaveShot(id) => self.save_shot(id),
             Act::CopyShot(id) => self.copy_shot(id),
             Act::EditShot(id) => self.edit_shot(id),
+            Act::SavePictureForSnipping => self.save_picture_for_snipping(),
             Act::NativeClipEdit(id) => self.edit_history_picture(&id),
             Act::DismissShot(id) => {
                 if self.st.shot.is_some_and(|s| s.id == id) {

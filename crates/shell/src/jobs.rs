@@ -63,6 +63,7 @@ pub enum Msg {
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
     ShotSaved(Result<(u64, String), String>),
+    PictureReady(u64, Result<PictureTarget, String>),
     PictureEditFailed(String),
     /// A file that could not be written.
     NotSaved(PathBuf),
@@ -274,58 +275,108 @@ pub enum EditPicture {
     History(windows::ApplicationModel::DataTransfer::ClipboardHistoryItem),
 }
 
-/// Prefer the original. The only path that writes bytes is an accepted Save As dialog.
-fn edit_file(original: Option<String>, ask: impl FnOnce() -> Option<String>, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<Option<String>, String> {
-    if original.is_some() {
-        return Ok(original);
+#[derive(Clone)]
+pub struct PictureData {
+    pub pixels: Arc<Pixels>,
+    png: Option<Arc<[u8]>>,
+    name: String,
+    shot_id: Option<u64>,
+}
+
+impl From<ShotPayload> for PictureData {
+    fn from(shot: ShotPayload) -> Self {
+        Self { pixels: shot.pixels, png: shot.png, name: shot.name, shot_id: Some(shot.id) }
     }
+}
+
+pub enum PictureTarget {
+    Original { path: String, shot_id: Option<u64> },
+    Memory { picture: PictureData, preview: Pixels },
+}
+
+fn picture_target(picture: PictureData, original: Option<String>) -> PictureTarget {
+    if let Some(path) = original {
+        return PictureTarget::Original { path, shot_id: picture.shot_id };
+    }
+    let p = &picture.pixels;
+    let bound = p.w.max(p.h).max(1);
+    let scaled = |n| ((u64::from(n) * 1800 / u64::from(bound)).max(1)) as u32;
+    let preview = if bound <= 1800 { (**p).clone() } else { p.shrink(scaled(p.w), scaled(p.h)) };
+    PictureTarget::Memory { picture, preview }
+}
+
+pub fn resolve_picture(link: &Link, source: EditPicture) -> u64 {
+    static REQUEST: AtomicU64 = AtomicU64::new(0);
+    let request = REQUEST.fetch_add(1, SeqCst);
+    let link = link.clone();
+    thread("find picture", move || {
+        let result = (|| {
+            let (picture, original) = match source {
+                EditPicture::Shot(shot) => {
+                    let original = shot.file().filter(|p| os::image::load_at_size(p, shot.pixels.w, shot.pixels.h).as_ref() == Some(shot.pixels.as_ref())).map(str::to_owned);
+                    (shot.into(), original)
+                }
+                EditPicture::History(item) => {
+                    let pixels = os::clipboard_history::Item::picture(&item).ok_or_else(|| tr("It is no longer there").to_owned())?;
+                    let name = format!("{} {}.png", tr("Picture"), date::stamp(os::util::local_now()));
+                    (PictureData { pixels: Arc::new(pixels), png: None, name, shot_id: None }, None)
+                }
+            };
+            // Only a click requests this broader search; it never adds files to clipboard history.
+            let original = original.or_else(|| os::apps::screenshots_dir().and_then(|dir| matching_screenshot(&dir, &picture.pixels, 32, None)));
+            Ok(picture_target(picture, original))
+        })();
+        link.send(Msg::PictureReady(request, result));
+    });
+    request
+}
+
+pub fn open_in_snipping(link: &Link, path: String) {
+    let link = link.clone();
+    thread("open picture in Snipping Tool", move || launch_snipping(&link, &path));
+}
+
+fn launch_snipping(link: &Link, path: &str) {
+    if !os::apps::snipping_edit(path) {
+        link.send(Msg::PictureEditFailed(tr("Snipping Tool could not open this picture.").into()));
+    }
+}
+
+/// Only the separate Save a copy and edit action can get here.
+fn save_picture(ask: impl FnOnce() -> Option<String>, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<Option<String>, String> {
     let Some(path) = ask() else { return Ok(None) };
     write(Path::new(&path))?;
     Ok(Some(path))
 }
 
-pub fn edit_picture(link: &Link, source: EditPicture) {
+pub fn save_for_snipping(link: &Link, picture: PictureData) {
+    static SAVING: AtomicBool = AtomicBool::new(false);
+    if SAVING.swap(true, SeqCst) {
+        return;
+    }
     let link = link.clone();
-    thread("open picture in Snipping Tool", move || {
-        let result = (|| {
-            let (pixels, png, name, original, shot_id) = match source {
-                EditPicture::Shot(shot) => {
-                    let original = shot.file().filter(|p| os::image::load_at_size(p, shot.pixels.w, shot.pixels.h).as_ref() == Some(shot.pixels.as_ref())).map(str::to_owned);
-                    (shot.pixels, shot.png, shot.name, original, Some(shot.id))
+    thread("save picture for Snipping Tool", move || {
+        let result = save_picture(
+            || crate::pick::picture_for_snipping(&picture.name),
+            |path| {
+                let bytes = match picture.png {
+                    Some(bytes) => bytes,
+                    None => Arc::from(os::image::encode_png(&picture.pixels).map_err(|e| e.to_string())?),
+                };
+                smooth_core::store::write_atomic(path, &bytes).map_err(|e| e.to_string())
+            },
+        );
+        match result {
+            Ok(Some(path)) => {
+                if let Some(id) = picture.shot_id {
+                    link.send(Msg::ShotSaved(Ok((id, path.clone()))));
                 }
-                EditPicture::History(item) => {
-                    let pixels = os::clipboard_history::Item::picture(&item).ok_or_else(|| tr("It is no longer there").to_owned())?;
-                    (Arc::new(pixels), None, format!("{} {}.png", tr("Picture"), date::stamp(os::util::local_now())), None, None)
-                }
-            };
-            // Only a click requests this broader search; it never adds the files to clipboard history.
-            let original = original.or_else(|| os::apps::screenshots_dir().and_then(|dir| matching_screenshot(&dir, &pixels, 32, None)));
-            let Some(path) = edit_file(
-                original,
-                || crate::pick::picture_for_snipping(&name),
-                |path| {
-                    let bytes = match &png {
-                        Some(bytes) => bytes.clone(),
-                        None => Arc::from(os::image::encode_png(&pixels).map_err(|e| e.to_string())?),
-                    };
-                    smooth_core::store::write_atomic(path, &bytes).map_err(|e| e.to_string())
-                },
-            )?
-            else {
-                return Ok(());
-            };
-            if let Some(id) = shot_id {
-                link.send(Msg::ShotSaved(Ok((id, path.clone()))));
+                launch_snipping(&link, &path);
             }
-            if os::apps::snipping_edit(&path) {
-                Ok(())
-            } else {
-                Err(tr("Snipping Tool could not open this picture.").into())
-            }
-        })();
-        if let Err(e) = result {
-            link.send(Msg::PictureEditFailed(e));
+            Ok(None) => {}
+            Err(e) => link.send(Msg::PictureEditFailed(e)),
         }
+        SAVING.store(false, SeqCst);
     });
 }
 
@@ -816,12 +867,18 @@ mod copy_tests {
     use super::*;
 
     #[test]
-    fn editing_reuses_original_and_never_writes_before_confirmation() {
-        assert_eq!(edit_file(Some("existing.png".into()), || panic!("do not prompt"), |_| panic!("do not copy")).unwrap().as_deref(), Some("existing.png"));
-        assert_eq!(edit_file(None, || None, |_| panic!("do not write on cancel")).unwrap(), None);
+    fn original_is_reused_or_picture_stays_in_memory() {
+        let pixels = Arc::new(Pixels { w: 2, h: 1, bgra: vec![255; 8] });
+        let p = PictureData { pixels: pixels.clone(), png: None, name: "shot.png".into(), shot_id: Some(2) };
+        assert!(matches!(picture_target(p.clone(), Some("original.png".into())), PictureTarget::Original { path, shot_id: Some(2) } if path == "original.png"));
+        assert!(matches!(picture_target(p, None), PictureTarget::Memory { picture, preview } if Arc::ptr_eq(&pixels, &picture.pixels) && preview == *pixels));
+    }
+
+    #[test]
+    fn explicit_save_never_writes_before_confirmation() {
+        assert_eq!(save_picture(|| None, |_| panic!("do not write on cancel")).unwrap(), None);
         assert_eq!(
-            edit_file(
-                None,
+            save_picture(
                 || Some("chosen.png".into()),
                 |path| {
                     assert_eq!(path, Path::new("chosen.png"));

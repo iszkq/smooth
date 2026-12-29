@@ -70,7 +70,7 @@ pub fn row(ui: &mut Ui, clip: &NativeClip, mut a: Rect) {
     let item = &clip.item;
     let title = clip.title();
     let copy = Act::NativeClipCopy(item.id.clone());
-    let (label, act) = if item.image { (tr("Open in Snipping Tool"), Act::NativeClipEdit(item.id.clone())) } else { (tr("Copy"), copy.clone()) };
+    let (label, act) = if item.image { (tr("Open picture"), Act::NativeClipEdit(item.id.clone())) } else { (tr("Copy"), copy.clone()) };
     let spot = ui.spot(a.inset(0.0, 1.0), &format!("{label}: {title}"), 12.0, act);
     if item.image {
         spot.alt = copy.clone();

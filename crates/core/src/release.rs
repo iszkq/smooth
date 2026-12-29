@@ -5,6 +5,14 @@ use std::fmt;
 
 /// Where releases come from.
 pub const REPO: &str = "iszkq/smooth";
+
+pub fn project_page() -> String {
+    format!("https://github.com/{REPO}")
+}
+
+pub fn releases_page() -> String {
+    format!("{}/releases", project_page())
+}
 /// The file of a release that is the program, for this processor. Older copies know the first name only.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "smooth-arm64.exe" } else { "smooth.exe" };
 /// Nothing this program has a reason to be bigger than.
@@ -68,9 +76,9 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let releases = releases_page();
+    let ours =
+        r.url.starts_with(&format!("{releases}/download/")) && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/")) && r.page.starts_with(&format!("{releases}/"));
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }

@@ -33,6 +33,8 @@ pub enum What {
     Clips,
     /// The screenshot that was just taken.
     Shot,
+    /// A picture with no matching file, held only while this preview is open.
+    Picture,
     /// An app notification outside the bar.
     Banner,
     /// A new version, and what is new in it.
@@ -214,6 +216,7 @@ pub enum Act {
     SaveShot(u64),
     CopyShot(u64),
     EditShot(u64),
+    SavePictureForSnipping,
     DismissShot(u64),
     TodoDone(usize),
     TodoDelete(usize),
@@ -431,6 +434,11 @@ impl NativeClips {
     }
 }
 
+pub struct PicturePreview {
+    pub data: crate::jobs::PictureData,
+    pub bitmap: Rc<Bitmap>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -507,6 +515,7 @@ pub struct State {
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub native_clips: NativeClips,
+    pub picture_preview: Option<PicturePreview>,
     pub screen: ScreenTime,
     pub habits: Habits,
     pub accounts: Vec<Plan>,
@@ -654,6 +663,7 @@ impl State {
             todos: vec![],
             stash: Default::default(),
             native_clips: NativeClips::Pending,
+            picture_preview: None,
             screen: Default::default(),
             habits: Default::default(),
             accounts: vec![],

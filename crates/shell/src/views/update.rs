@@ -62,7 +62,8 @@ pub fn draw(ui: &mut Ui) {
     let sub = match (&u.stage, newer) {
         (_, true) => tr("You have {}").replace("{}", &own.to_string()),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
-        _ => tr("This is the newest version").into(),
+        _ if u.looked.is_some() => tr("This is the newest version").into(),
+        _ => smooth_core::release::REPO.into(),
     };
     ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
 

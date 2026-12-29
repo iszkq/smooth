@@ -93,7 +93,7 @@ pub fn shot(ui: &mut Ui) {
     let (click, alt) = if let Some(img) = &st.shot_image {
         buttons.push((g::CLOSE, tr("Close"), Act::DismissShot(s.id)));
         buttons.push((g::COPY, tr("Copy"), Act::CopyShot(s.id)));
-        buttons.push((g::EDIT, tr("Open in Snipping Tool"), Act::EditShot(s.id)));
+        buttons.push((g::EDIT, tr("Open picture"), Act::EditShot(s.id)));
         if let Some(p) = img.payload.file() {
             buttons.push((g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())));
             (Act::EditShot(s.id), Act::Reveal(p.into()))
@@ -115,7 +115,7 @@ pub fn shot(ui: &mut Ui) {
         (Act::None, Act::None)
     };
     let edit = matches!(click, Act::EditShot(_));
-    let label = if edit { tr("Open in Snipping Tool") } else { tr("Screenshot") };
+    let label = if edit { tr("Open picture") } else { tr("Screenshot") };
     let spot = ui.spot(a, label, 18.0, click);
     if edit {
         spot.tip = Some(label.into());
@@ -132,4 +132,28 @@ pub fn shot(ui: &mut Ui) {
     if let Some((w, h)) = st.shot_picture() {
         ui.text(&format!("{w} × {h}"), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 11.5, 400, c.dim);
     }
+}
+
+/// A no-write fallback for images Windows exposes only through the clipboard.
+pub fn picture_size(ctx: Ctx) -> (f32, f32) {
+    (830.0_f32.min(ctx.w - 24.0), 620.0_f32.min(ctx.h - 50.0))
+}
+
+pub fn picture(ui: &mut Ui) {
+    let Some(preview) = &ui.st.picture_preview else { return };
+    let c = ui.c;
+    let mut area = ui.p.area().inset(16.0, 14.0);
+    let mut head = area.cut_top(34.0);
+    ui.icon_button(head.cut_right(34.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.text(tr("Picture preview"), head, 17.0, 600, c.text);
+    area.cut_top(8.0);
+    let mut foot = area.cut_bottom(36.0);
+    area.cut_bottom(10.0);
+    ui.p.fill(area, 12.0, c.well);
+    ui.p.image_fit(&preview.bitmap, area.inset(6.0, 6.0), 1.0);
+    let label = tr("Save a copy and edit");
+    let width = (ui.p.measure(label, 13.0, 600) + 26.0).min(foot.w);
+    ui.button(foot.cut_right(width), None, label, Kind::Normal, Act::SavePictureForSnipping);
+    foot.cut_right(10.0);
+    ui.text(tr("This picture is only in memory and has not been saved."), foot, 12.0, 400, c.dim);
 }
