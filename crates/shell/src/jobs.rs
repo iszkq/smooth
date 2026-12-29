@@ -294,9 +294,13 @@ pub enum PictureTarget {
     Memory { picture: PictureData, preview: Pixels },
 }
 
-fn picture_target(picture: PictureData, original: Option<String>) -> PictureTarget {
+fn picture_target(picture: PictureData, original: Option<String>, cached: impl FnOnce(&Pixels) -> Option<String>) -> PictureTarget {
     if let Some(path) = original {
         return PictureTarget::Original { path, shot_id: picture.shot_id };
+    }
+    if let Some(path) = cached(&picture.pixels) {
+        // Opening a file owned by Snipping Tool is not the same as saving it. Keep Save available.
+        return PictureTarget::Original { path, shot_id: None };
     }
     let p = &picture.pixels;
     let bound = p.w.max(p.h).max(1);
@@ -324,7 +328,7 @@ pub fn resolve_picture(link: &Link, source: EditPicture) -> u64 {
             };
             // Only a click requests this broader search; it never adds files to clipboard history.
             let original = original.or_else(|| os::apps::screenshots_dir().and_then(|dir| matching_screenshot(&dir, &picture.pixels, 32, None)));
-            Ok(picture_target(picture, original))
+            Ok(picture_target(picture, original, |pixels| os::apps::snipping_cache_dir().and_then(|dir| matching_screenshot(&dir, pixels, 32, None))))
         })();
         link.send(Msg::PictureReady(request, result));
     });
@@ -870,8 +874,8 @@ mod copy_tests {
     fn original_is_reused_or_picture_stays_in_memory() {
         let pixels = Arc::new(Pixels { w: 2, h: 1, bgra: vec![255; 8] });
         let p = PictureData { pixels: pixels.clone(), png: None, name: "shot.png".into(), shot_id: Some(2) };
-        assert!(matches!(picture_target(p.clone(), Some("original.png".into())), PictureTarget::Original { path, shot_id: Some(2) } if path == "original.png"));
-        assert!(matches!(picture_target(p, None), PictureTarget::Memory { picture, preview } if Arc::ptr_eq(&pixels, &picture.pixels) && preview == *pixels));
+        assert!(matches!(picture_target(p.clone(), Some("original.png".into()), |_| panic!("prefer the original")), PictureTarget::Original { path, shot_id: Some(2) } if path == "original.png"));
+        assert!(matches!(picture_target(p, None, |_| None), PictureTarget::Memory { picture, preview } if Arc::ptr_eq(&pixels, &picture.pixels) && preview == *pixels));
     }
 
     #[test]
@@ -906,6 +910,9 @@ mod copy_tests {
         std::fs::write(&right, &encoded).unwrap();
         os::image::save_png(&wrong, &bad).unwrap();
         assert_eq!(matching_original(&dir, &p).as_deref(), right.to_str());
+        let picture = PictureData { pixels: Arc::new(p.clone()), png: None, name: "shot.png".into(), shot_id: Some(5) };
+        let target = picture_target(picture, None, |pixels| matching_screenshot(&dir, pixels, 32, None));
+        assert!(matches!(target, PictureTarget::Original { path, shot_id: None } if Some(path.as_str()) == right.to_str()));
         assert_eq!(std::fs::read(&right).unwrap(), encoded);
         std::fs::remove_file(right).unwrap();
         assert!(matching_original(&dir, &p).is_none());

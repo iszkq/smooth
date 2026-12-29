@@ -660,6 +660,12 @@ pub fn screenshots_dir() -> Option<PathBuf> {
     known_dir(&FOLDERID_Screenshots)
 }
 
+/// Recent captures already written by Windows Snipping Tool, including with autosave off.
+/// This app-owned cache is only read in response to a request to open a picture.
+pub fn snipping_cache_dir() -> Option<PathBuf> {
+    known_dir(&FOLDERID_LocalAppData).map(|app_data| app_data.join(r"Packages\Microsoft.ScreenSketch_8wekyb3d8bbwe\TempState\Snips"))
+}
+
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
