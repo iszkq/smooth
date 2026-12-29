@@ -166,12 +166,14 @@ impl App {
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
-                wins::close(h);
                 if matches!(self.panel(), Some(What::Windows(_))) {
-                    // It may ask whether to save first, so its picture stays until it is really gone.
-                    self.after(Tick::Windows, 200);
+                    self.end_peek();
+                    wins::close(h);
+                    // Keep the card if the app asks to save. A real close notifies the preview immediately.
+                    self.after(Tick::Windows, 35);
                     return;
                 }
+                wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
                 self.st.switch.retain(|x| *x != h);
                 self.switch_all.retain(|x| *x != h);
@@ -180,6 +182,13 @@ impl App {
                 self.after(Tick::Windows, 200);
             }
 
+            Act::PreviewPage(page) => {
+                if matches!(self.panel(), Some(What::Windows(_))) {
+                    self.end_peek();
+                    self.st.preview_page = page;
+                    self.dirty |= topic::APPS;
+                }
+            }
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.

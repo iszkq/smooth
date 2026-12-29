@@ -889,6 +889,9 @@ impl Surface {
         glass.style(style, &cx.st.pal)?;
         if *what == What::Banner {
             glass.soften(views::bar::BANNER_SHADOW, views::bar::BANNER_RIM)?;
+        } else if matches!(what, What::Windows(_) | What::Carried(_)) {
+            let (shadow, rim) = views::widgets::PREVIEW_GLASS;
+            glass.soften(shadow, rim)?;
         }
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
@@ -956,7 +959,24 @@ impl Surface {
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
+            let place = |s: &Spot| {
+                (
+                    s.r,
+                    match s.act {
+                        crate::state::Act::Window(h) => (1, h),
+                        crate::state::Act::CloseWindow(h) => (2, h),
+                        crate::state::Act::PreviewPage(p) => (3, p as isize),
+                        _ => (0, 0),
+                    },
+                )
+            };
+            let old: Vec<_> = if matches!(what, What::Windows(_)) { self.page.out.spots.iter().map(place).collect() } else { vec![] };
             self.page.paint(cx, &self.glass, what, r, false)?;
+            if !old.is_empty() && old.into_iter().ne(self.page.out.spots.iter().map(place)) {
+                self.page.hover(cx, None)?;
+                self.page.focus(cx, what, None)?;
+                self.swapped = true;
+            }
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)

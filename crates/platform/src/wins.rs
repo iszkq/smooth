@@ -33,6 +33,8 @@ pub struct Win {
     pub exe: String,
     pub pid: u32,
     pub minimized: bool,
+    /// Aspect ratio of the visible frame, or the restored frame when minimized.
+    pub preview_ratio: Option<f32>,
     pub monitor: isize,
 }
 
@@ -132,6 +134,22 @@ fn owner_of(h: HWND) -> Owner {
     }
 }
 
+fn preview_ratio(h: HWND, minimized: bool) -> Option<f32> {
+    let r = unsafe {
+        if minimized {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(h, &mut p).ok()?;
+            p.rcNormalPosition
+        } else {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).ok()?;
+            r
+        }
+    };
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    (w > 0 && h > 0).then(|| (w as f32 / h as f32 * 128.0).round() / 128.0)
+}
+
 impl Lister {
     /// Front to back, with those that are to be left out and why.
     pub fn list(&self) -> Vec<(Win, Option<Aside>)> {
@@ -146,7 +164,8 @@ impl Lister {
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = monitor_of(id(h));
-                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor }, aside))
+                let minimized = unsafe { IsIconic(h).as_bool() };
+                Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized, preview_ratio: preview_ratio(h, minimized), monitor }, aside))
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.0.hwnd).collect();
@@ -631,6 +650,8 @@ pub fn hide_bubble(h: isize) {
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
+    /// A window was destroyed or hidden.
+    Removed(isize),
     /// Another process took the foreground.
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
@@ -666,6 +687,9 @@ pub fn watch(post: Post<Change>) {
             }
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_OBJECT_DESTROY => Change::Removed(id(h)),
+            EVENT_OBJECT_HIDE if unsafe { GetAncestor(h, GA_ROOT) } == h => Change::Removed(id(h)),
+            EVENT_OBJECT_HIDE => return,
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
@@ -723,7 +747,7 @@ pub fn watch(post: Post<Change>) {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }

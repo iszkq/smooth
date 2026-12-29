@@ -12,20 +12,77 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
-const TRANSPORT: f32 = 44.0;
-/// One window among those of an app.
-pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+const TRANSPORT: f32 = 38.0;
+const PREVIEW_INSET: f32 = 7.0;
+const PREVIEW_GAP: f32 = 6.0;
+const PREVIEW_TITLE: f32 = 27.0;
+const PREVIEW_FOOTER: f32 = 27.0;
+pub const PREVIEW_RADIUS: f32 = 7.0;
+pub const PREVIEW_GLASS: (f32, f32) = (0.52, 0.67);
+/// Size of the separate card carried between screens.
+pub const PREVIEW: (f32, f32) = (222.0, 151.0);
+
+#[derive(Debug)]
+struct PreviewGrid {
+    size: (f32, f32),
+    cols: usize,
+    capacity: usize,
+    page: usize,
+    pages: usize,
+    tile: (f32, f32),
+}
+impl PreviewGrid {
+    fn new(n: usize, ratio: Option<f32>, width: f32, height: f32, player: bool, page: usize) -> Self {
+        let n = n.max(1);
+        let inner_width = (width - 2.0 * PREVIEW_INSET).max(1.0);
+        let cols = (((inner_width + PREVIEW_GAP) / (184.0 + PREVIEW_GAP)) as usize).clamp(1, 4).min(n);
+        let controls = if player { TRANSPORT } else { 0.0 };
+        let room = (height - 2.0 * PREVIEW_INSET - controls).max(1.0);
+        let rows = if room >= 2.0 * (PREVIEW_TITLE + 102.0) + PREVIEW_GAP + PREVIEW_FOOTER { 2 } else { 1 };
+        let capacity = cols * rows;
+        let rows = rows.min(n.div_ceil(cols));
+        let pages = n.div_ceil(capacity);
+        let paging = if pages > 1 { PREVIEW_FOOTER } else { 0.0 };
+        let gap_y = (rows - 1) as f32 * PREVIEW_GAP;
+        let tile_h = ((room - gap_y - paging) / rows as f32).clamp(1.0, PREVIEW_TITLE + if n == 1 { 144.0 } else { 121.0 }).floor();
+        let tile_w = if n == 1 {
+            // A portrait preview does not need the same wide shell as an Explorer window.
+            (ratio.unwrap_or(1.64) * (tile_h - PREVIEW_TITLE)).clamp(128.0, 242.0).min(inner_width)
+        } else {
+            ((inner_width - (cols - 1) as f32 * PREVIEW_GAP) / cols as f32).min(214.0)
+        }
+        .floor()
+        .max(1.0);
+        let w = cols as f32 * tile_w + (cols - 1) as f32 * PREVIEW_GAP + 2.0 * PREVIEW_INSET;
+        let h = rows as f32 * tile_h + gap_y + paging + controls + 2.0 * PREVIEW_INSET;
+        Self { size: (w, h), cols, capacity, page: page.min(pages - 1), pages, tile: (tile_w, tile_h) }
+    }
+
+    fn visible(&self, n: usize) -> std::ops::Range<usize> {
+        let first = self.page * self.capacity;
+        first..(first + self.capacity).min(n)
+    }
+
+    fn card(&self, i: usize, count: usize) -> Rect {
+        let row = i / self.cols;
+        let cols = (count - row * self.cols).min(self.cols);
+        let (w, h) = self.tile;
+        let row_w = cols as f32 * w + (cols - 1) as f32 * PREVIEW_GAP;
+        rect((self.size.0 - row_w) / 2.0 + (i % self.cols) as f32 * (w + PREVIEW_GAP), PREVIEW_INSET + row as f32 * (h + PREVIEW_GAP), w, h)
+    }
+}
+
+fn preview_grid(st: &State, ctx: Ctx, list: &[&Win], player: bool) -> PreviewGrid {
+    let ratio = list.first().and_then(|w| w.preview_ratio);
+    let height = crate::layout::room(st, ctx).min(ctx.h - st.cfg.bar.distance - PILL_H - 32.0).max(1.0);
+    PreviewGrid::new(list.len(), ratio, (ctx.w - 16.0).max(1.0), height, player, st.preview_page)
+}
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
-        What::Windows(id) => {
-            let n = st.windows_on(id, ctx.monitor).len().max(1);
-            let cols = n.min(4) as f32;
-            let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
-        }
+        What::Windows(id) => preview_grid(st, ctx, &st.windows_on(id, ctx.monitor), preview_player(st, id).is_some()).size,
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -493,57 +550,87 @@ fn preview_player<'a>(st: &'a State, id: &str) -> Option<&'a Player> {
     (matches.next().is_none() && (p.can_prev || p.can_play_pause || p.can_next)).then_some(p)
 }
 
-/// All windows of one app, as live pictures.
+/// A compact grid of live window previews. Only windows on the current page are registered with DWM.
 fn app_windows(ui: &mut Ui, id: &str) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let list = st.windows_on(id, ui.ctx.monitor);
-    let mut area = ui.p.area();
+    let mut area = ui.p.area().inset(PREVIEW_INSET, PREVIEW_INSET);
     let player = preview_player(st, id);
+    let grid = preview_grid(st, ui.ctx, &list, player.is_some());
     if let Some(p) = player {
-        let keys = area.cut_bottom(TRANSPORT).offset(0.0, -10.0);
+        let keys = area.cut_bottom(TRANSPORT);
         let cmd = |b| Cmd::Preview(p.key, b);
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
-    for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
-        let on = w.hwnd == st.active;
-        if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+    if grid.pages > 1 {
+        let mut nav = area.cut_bottom(PREVIEW_FOOTER).center(100.0, 23.0);
+        let prev = nav.cut_left(24.0);
+        let next = nav.cut_right(24.0);
+        ui.center(&format!("{} / {}", grid.page + 1, grid.pages), nav, 11.0, 500, ui.c.dim);
+        for (enabled, r, icon, label, page) in
+            [(grid.page > 0, prev, g::LEFT, tr("Previous page"), grid.page.saturating_sub(1)), (grid.page + 1 < grid.pages, next, g::RIGHT, tr("Next page"), grid.page + 1)]
+        {
+            if enabled {
+                ui.icon_button(r, icon, label, Act::PreviewPage(page));
+            } else {
+                ui.p.icon(icon, r, 13.0, ui.c.faint);
+            }
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+    }
+    let visible = grid.visible(list.len());
+    let count = visible.len();
+    for (i, w) in list[visible].iter().enumerate() {
+        let r = grid.card(i, count);
+        let on = w.hwnd == st.active;
+        ui.spot(r, &w.title, 10.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
     }
 }
-/// The name of a window and what it looks like now. `closes`: with a button for that.
+/// The same title and image treatment for the panel and for a window dragged to another screen.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
-    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
-    let x = h.cut_right(26.0);
-    if closes {
-        ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
+    let r = if closes { r } else { r.inset(PREVIEW_INSET, PREVIEW_INSET) };
+    let mut header = rect(r.x, r.y, r.w, PREVIEW_TITLE - 4.0);
+    let on = closes && w.hwnd == ui.st.active;
+    if on {
+        ui.p.fill(header, 8.0, ui.c.accent.alpha(0.12));
     }
-    ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
-    if shot.h <= 0.0 {
+    if closes {
+        let x = header.cut_right(24.0).center(21.0, 21.0);
+        ui.p.icon(g::CLOSE, x, 11.0, ui.c.dim);
+        ui.spot(x, &format!("{} {}", tr("Close"), w.title), 6.0, Act::CloseWindow(w.hwnd));
+    }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        ui.picture(&IconRef::App(id.clone()), header.cut_left(22.0).center(14.0, 14.0));
+        header.cut_left(2.0);
+    }
+    header.cut_right(4.0);
+    ui.text(&w.title, header, 11.5, if on { 600 } else { 500 }, ui.c.text);
+    let frame = rect(r.x, r.y + PREVIEW_TITLE, r.w, r.h - PREVIEW_TITLE);
+    if frame.h < 1.0 || frame.w < 1.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, ui.c.card);
+    let shot = if let Some(ratio) = w.preview_ratio.filter(|a| a.is_finite() && *a > 0.0) {
+        let h = (frame.w / ratio).min(frame.h);
+        frame.center((h * ratio).max(1.0), h.max(1.0))
+    } else {
+        frame
+    };
+    ui.p.fill(shot, PREVIEW_RADIUS, ui.c.text.alpha(0.055));
     if w.minimized {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
-                let side = (shot.h - 16.0).min(104.0);
+                let side = (shot.h.min(shot.w) - 12.0).clamp(1.0, 90.0);
                 let tint = music_color(ui.st);
-                ui.p.fill_gradient(shot, 9.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.08))], true);
-                ui.p.image(&cover.1, shot.center(side, side), 10.0, 1.0);
+                ui.p.fill_gradient(shot, PREVIEW_RADIUS, &[(0.0, tint.alpha(0.21)), (1.0, tint.alpha(0.045))], true);
+                ui.p.image(&cover.1, shot.center(side, side), PREVIEW_RADIUS, 1.0);
                 return;
             }
         }
-        // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-        if let Some(id) = ui.st.owner.get(&w.hwnd) {
-            ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
-        }
+    }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        let side = (shot.h.min(shot.w) * 0.4).min(26.0);
+        ui.picture(&IconRef::App(id.clone()), shot.center(side, side));
     }
     ui.out.thumbs.push((w.hwnd, shot));
 }
@@ -607,7 +694,7 @@ mod tests {
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
+        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, preview_ratio: None, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
@@ -669,8 +756,43 @@ mod tests {
         st.cfg.home.media = false;
         assert_eq!(height, size(&st, ctx, &what).1 + TRANSPORT);
         st.cfg.home.media = true;
-        ctx.h = 300.0;
-        assert_eq!(size(&st, ctx, &what).1, 210.0);
+        ctx.h = 260.0;
+        assert!(size(&st, ctx, &what).1 <= crate::layout::room(&st, ctx));
+    }
+
+    #[test]
+    fn preview_reflow_after_close_resizes_without_leaving_a_hole() {
+        let three = PreviewGrid::new(3, None, 1000.0, 540.0, false, 0);
+        let two = PreviewGrid::new(2, None, 1000.0, 540.0, false, 0);
+        let one = PreviewGrid::new(1, Some(0.85), 1000.0, 540.0, false, 0);
+        assert_eq!(three.card(1, 3).w, two.card(0, 2).w);
+        assert!(three.card(1, 3).x > two.card(0, 2).x);
+        assert_eq!(two.card(1, 2).right() + PREVIEW_INSET, two.size.0);
+        assert!(one.size.0 < two.card(0, 2).w);
+    }
+
+    #[test]
+    fn preview_grid_paginates_inside_narrow_or_short_screens() {
+        for (w, h) in [(344.0, 185.0), (548.0, 380.0), (1024.0, 686.0)] {
+            let mut shown = vec![];
+            let n = 23;
+            let pages = PreviewGrid::new(n, None, w, h, true, 0).pages;
+            for page in 0..pages {
+                let g = PreviewGrid::new(n, None, w, h, true, page);
+                assert!(g.size.0 <= w && g.size.1 <= h);
+                let visible = g.visible(n);
+                for i in 0..visible.len() {
+                    let card = g.card(i, visible.len());
+                    assert!(card.x >= PREVIEW_INSET && card.right() <= g.size.0 - PREVIEW_INSET);
+                    assert!(card.y >= PREVIEW_INSET && card.bottom() <= g.size.1 - PREVIEW_INSET - TRANSPORT - PREVIEW_FOOTER);
+                }
+                shown.extend(visible);
+            }
+            assert_eq!(shown, (0..n).collect::<Vec<_>>());
+            let last = PreviewGrid::new(n - 1, None, w, h, true, usize::MAX);
+            assert!(!last.visible(n - 1).is_empty());
+            assert_eq!(last.page + 1, last.pages);
+        }
     }
 
     #[test]

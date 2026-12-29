@@ -178,7 +178,9 @@ impl App {
                         // An earlier press does not count.
                         util::pressed(VK_ESCAPE);
                         self.grab = Grab::Window;
-                        self.shown.cargo = Some(Cargo { win, at: self.last, grip: (px - r.x, py - r.y), home, to: None });
+                        let (w, h) = crate::views::widgets::PREVIEW;
+                        let grip = ((px - r.x) / r.w * w, (py - r.y) / r.h * h);
+                        self.shown.cargo = Some(Cargo { win, at: self.last, grip, home, to: None });
                         self.haul();
                     }
                     _ => {}
@@ -1231,6 +1233,16 @@ impl App {
     pub fn check_focus(&mut self) {
         // A list changed under its chrome: a place kept by number would be another control.
         let swapped: Vec<(isize, Slot)> = self.screens.iter_mut().flat_map(|s| s.swapped().into_iter().map(move |slot| (s.input, slot))).collect();
+        if let Grab::Press { win, slot: Slot::Pop, place, .. } = self.grab {
+            if swapped.contains(&(win, Slot::Pop)) && matches!(self.panel(), Some(What::Windows(_))) {
+                // A same-titled window may have moved under the pressed close button.
+                self.grab = Grab::None;
+                win::capture(None);
+                if let Some(n) = self.index(win) {
+                    self.feel(n, Slot::Pop, place, None);
+                }
+            }
+        }
         if let Some((w, slot, p)) = self.focus.filter(|f| swapped.contains(&(f.0, f.1))) {
             // The tab that was pressed is still there, and the keyboard goes on from it.
             let name = self.index(w).and_then(|n| self.screens[n].spot(slot, p)).map(|s| s.0.label.as_str());
@@ -1649,7 +1661,7 @@ mod tests {
         assert_eq!(reach(&st, 1, bar, &app), None, "nothing is started");
         for hwnd in [1, 2] {
             st.owner.insert(hwnd, "a".into());
-            st.wins.push(wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: hwnd });
+            st.wins.push(wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, preview_ratio: None, monitor: hwnd });
         }
         assert_eq!(reach(&st, 1, bar, &app), Some(Reach::Windows("a".into())));
         assert_eq!(reach(&st, 1, Slot::Pop, &Act::Window(2)), Some(Reach::Window(2)));

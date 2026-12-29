@@ -639,14 +639,18 @@ impl Overlay {
             (&mut self.menu, menu, (0.0, 0.0)),
             (&mut self.tip, tip, edge),
         ];
+        let mut preview_in_place = false;
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
-                    // From one app to the next the pointer is waiting for the pictures.
-                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    note(s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) }));
+                    // DWM draws above this surface in physical pixels. Do not stretch the new titles and cards
+                    // through an old glass shape while the live images are already at their new coordinates.
+                    let previews = matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
+                    preview_in_place |= previews && s.what == p.what && self.thumbs_at.is_none();
+                    let spring = if jump || previews { None } else { motion.follow().filter(|_| s.what == p.what).or(motion.panel()) };
+                    note(s.update(&cx, &p.what, r, dirty, spring));
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
@@ -690,7 +694,7 @@ impl Overlay {
         }
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
-            self.pictures(motion);
+            self.pictures(motion, preview_in_place);
         }
         self.mask(st);
         failed
@@ -752,7 +756,7 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs.show(&list, views::widgets::PREVIEW_RADIUS * self.scale);
         }
 
         let k = self.scale;
@@ -816,11 +820,17 @@ impl Overlay {
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
     /// cannot travel with it: they go when it sets out, and come when it is there.
-    fn pictures(&mut self, motion: Motion) {
+    fn pictures(&mut self, motion: Motion, preview_in_place: bool) {
         let list = self.wanted_pictures();
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        let delay = if preview_in_place {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
+        } else {
+            motion.popover().max(there)
+        };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
@@ -831,12 +841,15 @@ impl Overlay {
                 self.thumbs_at = None;
                 self.thumbs_for.clear();
             }
+            ThumbPlan::Apply => {
+                self.thumbs.show(&list, views::widgets::PREVIEW_RADIUS * self.scale);
+                self.thumbs_at = None;
+                self.thumbs_for.clear();
+            }
             ThumbPlan::Keep => {}
             ThumbPlan::Wait(at) => {
-                if !self.thumbs.any(&list) {
-                    // The windows of another app, whose panel this was a moment ago.
-                    self.thumbs.clear();
-                }
+                // During a reveal keep only images that fit the exact new card, never a stale rectangle.
+                self.thumbs.retain_placed(&list);
                 self.thumbs_for = list;
                 self.thumbs_at = Some(at);
             }
@@ -1254,7 +1267,7 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs.show(&list, views::widgets::PREVIEW_RADIUS * self.scale);
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
@@ -1312,6 +1325,7 @@ impl Drop for Overlay {
 enum ThumbPlan {
     Clear,
     Shown,
+    Apply,
     Keep,
     Wait(Instant),
 }
@@ -1324,6 +1338,9 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
     }
     if shown {
         return ThumbPlan::Shown;
+    }
+    if delay.is_zero() {
+        return ThumbPlan::Apply;
     }
     if pending_at.is_some() && pending_for == list {
         return ThumbPlan::Keep;
@@ -1366,6 +1383,14 @@ mod tests {
         // If the preview device is lost (`shown == false`), a refresh schedules recovery immediately.
         assert_eq!(plan_thumbs(&a, false, None, &[], t0 + Duration::from_secs(5), delay), ThumbPlan::Wait(t0 + Duration::from_secs(5) + delay));
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
+    }
+    #[test]
+    fn closing_a_window_in_a_visible_preview_applies_the_new_positions_now() {
+        let now = Instant::now();
+        let old = [(1, rect(7.0, 34.0, 214.0, 121.0)), (2, rect(227.0, 34.0, 214.0, 121.0)), (3, rect(447.0, 34.0, 214.0, 121.0))];
+        let new = [(2, old[0].1), (3, old[1].1)];
+        assert_eq!(plan_thumbs(&new, false, Some(now + Duration::from_millis(180)), &old, now, Duration::ZERO), ThumbPlan::Apply);
+        assert_eq!(plan_thumbs(&[], false, None, &new, now, Duration::ZERO), ThumbPlan::Clear);
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {

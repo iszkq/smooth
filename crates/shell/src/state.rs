@@ -191,6 +191,7 @@ pub enum Act {
     Window(isize),
     ShowDesktop,
     CloseWindow(isize),
+    PreviewPage(usize),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -448,6 +449,7 @@ pub struct State {
     pub left_out: Vec<(String, Aside)>,
     pub names: HashMap<String, String>,
     pub active: isize,
+    pub preview_page: usize,
     pub attention: HashSet<isize>,
     /// Notices received this session, by app id. Tray balloons use zero.
     pub app_notices: HashMap<String, HashSet<u32>>,
@@ -604,6 +606,7 @@ impl State {
             left_out: vec![],
             names: Default::default(),
             active: 0,
+            preview_page: 0,
             attention: Default::default(),
             app_notices: Default::default(),
             agents: None,
@@ -1021,7 +1024,7 @@ mod tests {
         let mut st = with(["WeChat.Personal", "WeChat.Work"].map(|id| os::apps::App { id: id.into(), name: "WeChat".into(), target: r"C:\WeChat\WeChat.exe".into(), ..Default::default() }).into());
         for (hwnd, pid, id) in [(10, 100, "WeChat.Personal"), (20, 200, "WeChat.Work")] {
             st.tasks.push(Task { id: id.into(), windows: vec![hwnd], pinned: true });
-            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: id.into(), exe: String::new(), pid, minimized: false, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd, title: String::new(), aumid: id.into(), exe: String::new(), pid, minimized: false, preview_ratio: None, monitor: 1 });
             st.owner.insert(hwnd, id.into());
         }
         assert!(!st.record_app_notice("WeChat", 1, None));
@@ -1053,7 +1056,7 @@ mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         (st.main, st.bars) = (1, vec![1, 2]);
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
-            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
+            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, preview_ratio: None, monitor });
             st.owner.insert(hwnd, id.into());
         }
         let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };
@@ -1068,7 +1071,7 @@ mod tests {
         st.cfg.bar.apps_on = AppsOn::Own;
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
         // Nor may a window on a screen without a bar go missing.
-        st.wins.push(os::wins::Win { hwnd: 13, title: "x".into(), aumid: "c".into(), exe: String::new(), pid: 1, minimized: false, monitor: 3 });
+        st.wins.push(os::wins::Win { hwnd: 13, title: "x".into(), aumid: "c".into(), exe: String::new(), pid: 1, minimized: false, preview_ratio: None, monitor: 3 });
         st.owner.insert(13, "c".into());
         st.tasks.push(task("c", &[13], false));
         assert_eq!((shown(&st, 1), shown(&st, 2), windows(&st, "c", 1)), ("pin0 a1 b1 c1".into(), "a1".into(), vec![13]));

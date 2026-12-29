@@ -178,11 +178,49 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "windows-compact" | "windows-after-close" | "windows-portrait" => {
+            let portrait = name == "windows-portrait";
+            let files = ["项目资料", "屏幕截图", "归档"];
+            let titles = if portrait {
+                &["聊天"][..]
+            } else if name == "windows-after-close" {
+                &files[1..]
+            } else {
+                &files[..]
+            };
+            let id = "Microsoft.Windows.Explorer";
+            st.wins.retain(|w| st.owner.get(&w.hwnd).is_none_or(|o| o != id));
+            for (i, title) in titles.iter().enumerate() {
+                let hwnd = 500 + i as isize;
+                st.owner.insert(hwnd, id.into());
+                st.wins.push(os::wins::Win {
+                    hwnd,
+                    title: (*title).into(),
+                    aumid: id.into(),
+                    exe: String::new(),
+                    pid: 1,
+                    minimized: false,
+                    preview_ratio: Some(if portrait { 0.94 } else { 1.69 }),
+                    monitor: 1,
+                });
+            }
+            st.active = 500;
+            What::Windows(id.into())
+        }
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
-            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            st.wins.push(os::wins::Win {
+                hwnd: 401,
+                title: "Northern Lights – The Quiet Hours".into(),
+                aumid: id.into(),
+                exe: String::new(),
+                pid: 1,
+                minimized: true,
+                preview_ratio: None,
+                monitor: 1,
+            });
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
@@ -529,13 +567,46 @@ fn agent(title: &str, phase: Phase) -> Agent {
 
 fn glass(p: &mut Painter, st: &State, r: Rect, what: &What) {
     let radius = views::radius(what, r.h);
-    let (shadow, rim) = if *what == What::Banner { (views::bar::BANNER_SHADOW, views::bar::BANNER_RIM) } else { (1.0, 1.0) };
+    let (shadow, rim) = match what {
+        What::Banner => (views::bar::BANNER_SHADOW, views::bar::BANNER_RIM),
+        What::Windows(_) | What::Carried(_) => views::widgets::PREVIEW_GLASS,
+        _ => (1.0, 1.0),
+    };
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow * if st.pal.dark { 0.018 } else { 0.007 }));
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim.alpha(st.pal.rim.a * rim));
+}
+
+/// A local wireframe in the preview render stands in for external window content. No desktop data is taken.
+fn demo_preview(p: &Painter, r: Rect, dark: bool, variation: usize) {
+    let radius = views::widgets::PREVIEW_RADIUS;
+    let (base, sidebar, text) = if dark { (rgb(0x232833), rgb(0x2e3542), rgb(0xa0aec4)) } else { (rgb(0xf8faff), rgb(0xe8eef7), rgb(0x516177)) };
+    p.fill(r, radius, base);
+    let mut a = r.inset(5.0, 5.0);
+    let mut title = a.cut_top(13.0);
+    for _ in 0..3 {
+        let dot = title.cut_left(7.0);
+        p.circle(dot.cx(), dot.cy(), 1.6, text.alpha(0.6));
+    }
+    p.fill(title.inset(1.0, 2.0), 3.0, sidebar);
+    a.cut_top(4.0);
+    let side = a.cut_left((r.w * 0.26).min(43.0));
+    p.fill(side, 4.0, sidebar);
+    for i in 0..5 {
+        let x = side.x + 5.0;
+        let y = side.y + 7.0 + i as f32 * 10.0;
+        p.fill(rect(x, y, 4.0, 4.0), 1.4, text.alpha(0.5));
+        p.fill(rect(x + 8.0, y + 1.0, (side.w - 18.0) * (0.75 + (i % 3) as f32 * 0.12), 2.0), 1.0, text.alpha(0.38));
+    }
+    a.cut_left(8.0);
+    for i in 0..(4 + variation % 3) {
+        let y = a.y + 3.0 + i as f32 * 12.0;
+        p.fill(rect(a.x, y, 7.0, 5.0), 1.3, rgb(0xe6aa44));
+        p.fill(rect(a.x + 11.0, y + 1.5, (a.w - 11.0) * (0.42 + (i % 4) as f32 * 0.12), 2.5), 1.0, text.alpha(0.53));
+    }
 }
 
 /// One view the way the compositor would show it.
@@ -567,8 +638,12 @@ fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
-        for (_, r) in &out.thumbs {
-            p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        for (hwnd, r) in &out.thumbs {
+            if (500..503).contains(hwnd) {
+                demo_preview(p, *r, st.pal.dark, *hwnd as usize - 500);
+            } else {
+                p.fill_gradient(*r, 7.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+            }
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
@@ -713,7 +788,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 62 => "Recipes",
                 _ => "Ideas for the garden",
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, preview_ratio: None, monitor: 1 });
         }
     }
     st.left_out = vec![("MSEdge".into(), Aside::ClickThrough), ("Notes".into(), Aside::Asked)];

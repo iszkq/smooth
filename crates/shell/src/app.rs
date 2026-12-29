@@ -1088,6 +1088,10 @@ impl App {
 
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
+        const DESTROYED: u32 = 2;
+        if code == DESTROYED && self.preview_removed(h) {
+            return;
+        }
         /// The title or the icon of a window is another one.
         const REDRAW: u32 = 6;
         const FLASH: u32 = 0x8006;
@@ -1118,6 +1122,17 @@ impl App {
         // had no title until now.
         let only_words = code == REDRAW && self.st.owner.contains_key(&h);
         self.after(Tick::Windows, if only_words { 500 } else { 40 });
+    }
+    /// A preview should not wait for the normal window-list debounce after one of its windows leaves.
+    fn preview_removed(&mut self, hwnd: isize) -> bool {
+        if !matches!(self.panel(), Some(What::Windows(id)) if self.st.owner.get(&hwnd) == Some(id)) {
+            return false;
+        }
+        if self.peeked == Some(hwnd) {
+            self.end_peek();
+        }
+        self.after(Tick::Windows, 0);
+        true
     }
     /// How long until the next look at something that does not say when it changes. While nobody can see the screen that
     /// is seldom, but not never.
@@ -1296,6 +1311,11 @@ impl App {
             Msg::Tray(e) => self.tray(e),
             Msg::NotSaved(p) => self.not_saved(&p),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Removed(h)) => {
+                if !self.preview_removed(h) && self.st.owner.contains_key(&h) {
+                    self.after(Tick::Windows, 40);
+                }
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
                 self.replace_start();
@@ -2086,6 +2106,9 @@ impl App {
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.st.preview_page = 0;
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         // Before the keyboard: a hidden window cannot have it.
@@ -2126,6 +2149,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if self.panel() != Some(&what) {
+            self.st.preview_page = 0;
+        }
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -2973,7 +2999,7 @@ mod tests {
 
     #[test]
     fn a_game_behind_the_desktop_covers_nothing() {
-        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 1 };
+        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, preview_ratio: None, monitor: 1 };
         let all = [win(1, true), win(2, false), win(3, false)];
         let seen = |behind: &[isize]| in_sight(&all, behind).map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((seen(&[]), seen(&[2])), (vec![2, 3], vec![3]));

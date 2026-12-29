@@ -688,3 +688,5 @@ km/h = km/h
 10 s = 10초
 20 s = 20초
 Auto = 자동
+Previous page = 이전 페이지
+Next page = 다음 페이지

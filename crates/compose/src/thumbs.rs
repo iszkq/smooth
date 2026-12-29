@@ -146,24 +146,44 @@ impl Thumbs {
         self.wanted.extend_from_slice(list);
     }
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
-        let mut old = std::mem::take(&mut self.shown);
+        let reusable = |p: &Pic, source: isize, at: Rect| p.source == source && p.at.w == at.w && p.at.h == at.h;
+        let mut kept = vec![];
+        for p in std::mem::take(&mut self.shown) {
+            if list.iter().any(|(source, at)| reusable(&p, *source, *at)) {
+                kept.push(p);
+            } else {
+                // Retire old images before moving a remaining one into their place (also in the plain DWM fallback).
+                self.drop_pic(p);
+            }
+        }
         for (source, at) in list {
-            // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
-            // pixels may have changed its size by one.
-            let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
+            let pic = match kept.iter().position(|p| reusable(p, *source, *at)) {
+                Some(i) => Some(kept.remove(i).moved(*at)),
                 None => self.add(*source, *at, radius, rounded),
             };
             self.shown.extend(pic);
         }
-        for p in old {
+        for p in kept {
             self.drop_pic(p);
         }
     }
-    /// Whether any of these windows is on show.
-    pub fn any(&self, list: &[(isize, Rect)]) -> bool {
-        self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
+    /// Hide thumbnails that no longer fit immediately, even if new cards are still opening.
+    pub fn retain_placed(&mut self, list: &[(isize, Rect)]) {
+        if !self.shown.iter().any(|p| !list.contains(&(p.source, p.at))) {
+            return;
+        }
+        let old = std::mem::take(&mut self.shown);
+        for p in old {
+            if list.contains(&(p.source, p.at)) {
+                self.shown.push(p);
+            } else {
+                self.drop_pic(p);
+            }
+        }
+        self.wanted.retain(|entry| list.contains(entry));
+        if self.tree.as_ref().is_some_and(|t| unsafe { t.dev.Commit() }.is_err()) {
+            self.recover();
+        }
     }
     pub fn clear(&mut self) {
         self.wanted.clear();
@@ -237,6 +257,9 @@ impl Thumbs {
 
 impl Pic {
     fn moved(mut self, at: Rect) -> Pic {
+        if self.at == at {
+            return self;
+        }
         let q = at.center(self.fills.w, self.fills.h);
         // Between two pixels it would be blurred.
         self.fills = rect(q.x.round(), q.y.round(), q.w, q.h);
